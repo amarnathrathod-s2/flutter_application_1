@@ -1,0 +1,107 @@
+name: CI
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+
+jobs:
+  test-and-integration:
+    name: Server tests + Flutter integration
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '18'
+
+      - name: Cache npm
+        uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: npm-${{ runner.os }}-${{ hashFiles('server/package-lock.json') }}
+          restore-keys: |
+            npm-${{ runner.os }}-
+
+      - name: Install server dependencies and run tests (capture output)
+        run: |
+          set -o pipefail
+          npm ci --prefix server | tee server-npm-ci.txt
+          npm test --prefix server --silent | tee server-tests.txt
+
+      - name: Upload server test artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: server-tests-${{ matrix.os }}
+          path: |
+            server-tests.txt
+            server-npm-ci.txt
+
+      - name: Start server (background)
+        run: |
+          PORT=3000 npm start --prefix server &
+          for i in {1..30}; do
+            curl -sSf http://localhost:3000/ && break || sleep 1
+          done
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 'stable'
+
+      - name: Cache pub packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.pub-cache
+          key: pub-${{ runner.os }}-${{ hashFiles('**/pubspec.yaml') }}
+          restore-keys: |
+            pub-${{ runner.os }}-
+
+      - name: Create & start Android emulator
+        uses: reactivecircus/flutter-emulator-action@v2
+        with:
+          api-level: 30
+          arch: x86_64
+          target: google_apis
+          emulator-options: '-no-window -no-audio -no-boot-anim'
+
+      - name: Wait for emulator to boot
+        run: |
+          adb wait-for-device
+          adb shell 'while [[ $(getprop sys.boot_completed) != "1" ]]; do sleep 1; done'
+
+      - name: Flutter pub get
+        run: flutter pub get
+
+      - name: Run unit tests (capture output)
+        run: |
+          set -o pipefail
+          flutter test --machine | tee flutter-tests.json
+
+      - name: Upload flutter unit test artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: flutter-unit-tests-${{ matrix.os }}
+          path: flutter-tests.json
+
+      - name: Run integration test (device) and capture logs
+        env:
+          RUN_RPM_PROXY_INTEGRATION: '1'
+        run: |
+          set -o pipefail
+          flutter test integration_test/app_test.dart -d emulator-5554 | tee integration-tests.txt
+
+      - name: Upload integration test artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: flutter-integration-tests-${{ matrix.os }}
+          path: integration-tests.txt

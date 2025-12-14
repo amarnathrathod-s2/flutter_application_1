@@ -1,0 +1,3 @@
+class SupabaseChatService {
+  void dispose() {}
+}
